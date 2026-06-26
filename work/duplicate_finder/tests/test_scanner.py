@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from duplicate_finder import scan_duplicates
+from duplicate_finder import analyze_scan, scan_duplicates
 
 
 class ScannerTests(unittest.TestCase):
@@ -92,3 +92,58 @@ class ScannerTests(unittest.TestCase):
 
             self.assertEqual(len(groups), 1)
             self.assertEqual(sorted(path.name for path in groups[0]), ["a.pdf", "b.docx"])
+
+    def test_folder_similarity_flags_high_overlap_between_two_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root_a = Path(tmp_dir) / "a"
+            root_b = Path(tmp_dir) / "b"
+            (root_a / "album").mkdir(parents=True)
+            (root_b / "album").mkdir(parents=True)
+
+            shared_payloads = [b"photo-1", b"photo-2", b"photo-3"]
+            for index, payload in enumerate(shared_payloads, start=1):
+                (root_a / "album" / f"shared-{index}.jpg").write_bytes(payload)
+                (root_b / "album" / f"copy-{index}.jpg").write_bytes(payload)
+
+            (root_b / "album" / "only-b.jpg").write_bytes(b"unique")
+
+            result = analyze_scan(
+                [root_a, root_b],
+                media_types={"images"},
+                similarity_threshold=0.8,
+                min_shared_files=3,
+            )
+
+            self.assertTrue(
+                any(
+                    {
+                        match.left_folder,
+                        match.right_folder,
+                    }
+                    == {root_a / "album", root_b / "album"}
+                    and match.shared_files == 3
+                    and abs(match.match_ratio - 1.0) < 1e-9
+                    for match in result.folder_matches
+                ),
+                "expected the matching album folders to be flagged",
+            )
+
+    def test_folder_similarity_works_with_single_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "one").mkdir()
+            (root / "two").mkdir()
+
+            for index in range(3):
+                payload = f"photo-{index}".encode("utf-8")
+                (root / "one" / f"a-{index}.jpg").write_bytes(payload)
+                (root / "two" / f"b-{index}.jpg").write_bytes(payload)
+
+            result = analyze_scan(
+                [root],
+                media_types={"images"},
+                similarity_threshold=0.8,
+                min_shared_files=3,
+            )
+
+            self.assertTrue(result.folder_matches, "expected folder matches from a single scan root")
